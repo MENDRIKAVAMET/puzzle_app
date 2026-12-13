@@ -1,0 +1,22 @@
+name: puzzle_test
+description: Puzzle
+publish_to: 'none'
+version: 1.0.0+1
+environment:
+  sdk: ^3.11.1
+dependencies:
+  flutter:
+    sdk: flutter
+  file_picker: ^8.1.2
+  path_provider: ^2.1.1
+  video_player: ^2.9.0
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: SpaceGrotesk
+      fonts:
+        - asset: fonts/SpaceGrotesk-Bold.ttf
+          weight: 700
+    - family: Inter
+      fonts:
+        - asset: fonts/Inter-Regular.ttf
