@@ -21,6 +21,19 @@ jobs:
         run: flutter create . --platforms=android --project-name puzzle_test
       - name: Nom de l'application
         run: sed -i 's/android:label="puzzle_test"/android:label="Puzzle Test"/' android/app/src/main/AndroidManifest.xml
+            - name: Forcer compileSdk 36 pour les plugins
+        run: |
+          cat >> android/build.gradle.kts <<'EOF'
+
+          subprojects {
+              if (project.name == "app") return@subprojects
+              afterEvaluate {
+                  extensions.findByType(com.android.build.api.dsl.CommonExtension::class.java)?.apply {
+                      compileSdk = 36
+                  }
+              }
+          }
+          EOF
       - run: flutter pub get
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
