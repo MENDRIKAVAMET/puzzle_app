@@ -9,19 +9,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+
       - name: Générer le dossier Android
         run: flutter create . --platforms=android --project-name puzzle_test
+
       - name: Nom de l'application
         run: sed -i 's/android:label="puzzle_test"/android:label="Puzzle Test"/' android/app/src/main/AndroidManifest.xml
-            - name: Forcer compileSdk 36 pour les plugins
+
+      - name: Forcer compileSdk 36 pour les plugins
         run: |
           cat >> android/build.gradle.kts <<'EOF'
 
@@ -34,8 +39,11 @@ jobs:
               }
           }
           EOF
+
       - run: flutter pub get
+
       - run: flutter build apk --release
+
       - uses: actions/upload-artifact@v4
         with:
           name: puzzle-test-apk
