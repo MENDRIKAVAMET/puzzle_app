@@ -10,8 +10,11 @@ dependencies:
   file_picker: ^8.1.2
   path_provider: ^2.1.1
   video_player: ^2.9.0
+  wakelock_plus: ^1.2.8
 flutter:
   uses-material-design: true
+  assets:
+    - assets/puzzle.png
   fonts:
     - family: SpaceGrotesk
       fonts:

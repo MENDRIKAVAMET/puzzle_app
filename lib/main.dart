@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 // Couleurs basiques
 const brandTop = Colors.blue;
@@ -31,24 +32,9 @@ void main() {
   ));
 }
 
-/// Fond uni.
-class Halo extends StatelessWidget {
-  final Widget child;
-  const Halo({super.key, required this.child});
-
-  @override
-  Widget build(BuildContext context) => Container(
-        width: double.infinity,
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [bg, bg, bg],
-            stops: [0, 0.22, 0.55],
-          ),
-        ),
-        child: SafeArea(child: child),
-      );
+Future<File> imageFile() async {
+  final dir = await getApplicationDocumentsDirectory();
+  return File('${dir.path}/puzzle_image');
 }
 
 class PuzzlePage extends StatefulWidget {
@@ -58,8 +44,10 @@ class PuzzlePage extends StatefulWidget {
 }
 
 class _PuzzlePageState extends State<PuzzlePage> {
-  static const shuffleMoves = 10; // difficulté
-  final tiles = [1, 2, 3, 4, 5, 6, 7, 8, 0]; // 0 = case vide
+  static const cols = 3, rows = 4; // difficulté
+  final tiles = List.generate(cols * rows, (i) => i);
+  ImageProvider image = const AssetImage('assets/puzzle.png');
+  int? selected;
   bool won = false;
   int taps = 0;
   DateTime lastTap = DateTime(0);
@@ -67,52 +55,89 @@ class _PuzzlePageState extends State<PuzzlePage> {
   @override
   void initState() {
     super.initState();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     shuffle();
+    loadImage();
   }
 
-  bool adjacent(int a, int b) =>
-      (a ~/ 3 - b ~/ 3).abs() + (a % 3 - b % 3).abs() == 1;
+  Future<void> loadImage() async {
+    final file = await imageFile();
+    final exists = await file.exists();
+    if (!mounted) return;
+    imageCache.clear();
+    imageCache.clearLiveImages();
+    setState(() => image = exists
+        ? FileImage(file, scale: 1 + Random().nextDouble() / 1000)
+        : const AssetImage('assets/puzzle.png') as ImageProvider);
+  }
 
-  bool get solved => List.generate(8, (i) => tiles[i] == i + 1).every((ok) => ok);
+  bool get solved => List.generate(tiles.length, (i) => tiles[i] == i).every((ok) => ok);
+
+  /// Aucune pièce n'est à sa place au départ.
+  void shuffle() {
+    do {
+      tiles.shuffle();
+    } while (List.generate(tiles.length, (i) => tiles[i] == i).contains(true));
+  }
 
   void swap(int a, int b) {
-    final t = tiles[a];
-    tiles[a] = tiles[b];
-    tiles[b] = t;
-  }
-
-  /// Mélange par coups valides : toujours résoluble.
-  void shuffle() {
-    final random = Random();
-    do {
-      var previous = -1;
-      for (var n = 0; n < shuffleMoves; n++) {
-        final empty = tiles.indexOf(0);
-        final options = [
-          for (var i = 0; i < 9; i++)
-            if (adjacent(i, empty) && i != previous) i
-        ];
-        swap(empty, options[random.nextInt(options.length)]);
-        previous = empty;
-      }
-    } while (solved);
-  }
-
-  void move(int i) {
-    final empty = tiles.indexOf(0);
-    if (won || !adjacent(i, empty)) return;
-    setState(() => swap(i, empty));
+    if (won || a == b) return;
+    setState(() {
+      final t = tiles[a];
+      tiles[a] = tiles[b];
+      tiles[b] = t;
+      selected = null;
+    });
     if (solved) win();
+  }
+
+  /// Toucher deux pièces les échange. 5 appuis en haut à gauche : page secrète.
+  void tap(int i) {
+    if (won) return;
+    if (i == 0) {
+      final now = DateTime.now();
+      taps = now.difference(lastTap) < const Duration(milliseconds: 600)
+          ? taps + 1
+          : 1;
+      lastTap = now;
+      if (taps >= 5) {
+        taps = 0;
+        openSecret();
+        return;
+      }
+    } else {
+      taps = 0;
+    }
+    if (selected == null) {
+      setState(() => selected = i);
+    } else if (selected == i) {
+      setState(() => selected = null);
+    } else {
+      swap(selected!, i);
+    }
+  }
+
+  Future<void> openSecret() async {
+    setState(() => selected = null);
+    await Navigator.push(
+        context, MaterialPageRoute(builder: (_) => const SecretPage()));
+    await loadImage();
+    if (mounted) setState(shuffle);
   }
 
   Future<void> win() async {
     if (won) return;
-    setState(() => won = true);
+    setState(() {
+      // Image complète affichée avant les félicitations
+      tiles.sort();
+      selected = null;
+      won = true;
+    });
     await Future.delayed(const Duration(seconds: 2));
     final file = await videoFile();
     if (!mounted || !await file.exists() || !mounted) return;
     await Navigator.push(
-        context, MaterialPageRoute(builder: (_) => VideoPage(file: file)));
+        context, MaterialPageRoute(builder: (_) => RewardPage(file: file)));
     if (!mounted) return;
     setState(() {
       won = false;
@@ -120,81 +145,65 @@ class _PuzzlePageState extends State<PuzzlePage> {
     });
   }
 
-  /// 5 appuis rapides sur le titre : page secrète.
-  void titleTap() {
-    final now = DateTime.now();
-    taps = now.difference(lastTap) < const Duration(milliseconds: 600)
-        ? taps + 1
-        : 1;
-    lastTap = now;
-    if (taps >= 5) {
-      taps = 0;
-      Navigator.push(
-          context, MaterialPageRoute(builder: (_) => const SecretPage()));
-    }
+  Widget piece(int tile, double width, double height) {
+    final c = tile % cols, r = tile ~/ cols;
+    return ClipRect(
+      child: OverflowBox(
+        alignment: Alignment(-1 + 2 * c / (cols - 1), -1 + 2 * r / (rows - 1)),
+        minWidth: width,
+        maxWidth: width,
+        minHeight: height,
+        maxHeight: height,
+        child: Image(image: image, fit: BoxFit.cover),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Halo(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+      body: LayoutBuilder(builder: (context, box) {
+        final w = box.maxWidth / cols, h = box.maxHeight / rows;
+        return Stack(
           children: [
-            GestureDetector(
-              onTap: titleTap,
-              onLongPress: win, // secours : passe le niveau
-              child: const Text('Puzzle',
-                  style: TextStyle(
-                      fontFamily: 'SpaceGrotesk',
-                      fontWeight: FontWeight.w700,
-                      fontSize: 36)),
-            ),
-            const SizedBox(height: 8),
-            Text(won ? 'Bravo, niveau terminé !' : 'Remets les chiffres dans l\u2019ordre'),
-            const SizedBox(height: 32),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32),
-              child: AspectRatio(
-                aspectRatio: 1,
-                child: GridView.count(
-                  crossAxisCount: 3,
-                  mainAxisSpacing: 10,
-                  crossAxisSpacing: 10,
-                  physics: const NeverScrollableScrollPhysics(),
-                  children: [
-                    for (var i = 0; i < 9; i++)
-                      tiles[i] == 0
-                          ? Container(
-                              decoration: BoxDecoration(
-                                  color: card,
-                                  borderRadius: BorderRadius.circular(18)))
-                          : GestureDetector(
-                              onTap: () => move(i),
-                              child: Container(
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  gradient: const LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: [brandTop, brandBottom],
-                                  ),
-                                  borderRadius: BorderRadius.circular(18),
-                                ),
-                                child: Text('${tiles[i]}',
-                                    style: const TextStyle(
-                                        fontFamily: 'SpaceGrotesk',
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 32)),
-                              ),
-                            ),
-                  ],
+            for (var i = 0; i < tiles.length; i++)
+              Positioned(
+                left: (i % cols) * w,
+                top: (i ~/ cols) * h,
+                width: w,
+                height: h,
+                child: DragTarget<int>(
+                  onAcceptWithDetails: (d) => swap(d.data, i),
+                  builder: (context, _, __) => Draggable<int>(
+                    data: i,
+                    maxSimultaneousDrags: won ? 0 : 1,
+                    feedback: SizedBox(
+                        width: w,
+                        height: h,
+                        child: piece(tiles[i], box.maxWidth, box.maxHeight)),
+                    childWhenDragging: const ColoredBox(color: Colors.black),
+                    child: GestureDetector(
+                      onTap: () => tap(i),
+                      // Secours : appui long en haut à droite
+                      onLongPress: i == cols - 1 ? win : null,
+                      child: Container(
+                        foregroundDecoration: won
+                            ? null
+                            : BoxDecoration(
+                                border: Border.all(
+                                    color: selected == i
+                                        ? Colors.white
+                                        : Colors.black54,
+                                    width: selected == i ? 4 : 0.5)),
+                        child: piece(tiles[i], box.maxWidth, box.maxHeight),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
           ],
-        ),
-      ),
+        );
+      }),
     );
   }
 }
@@ -223,13 +232,13 @@ class _SecretPageState extends State<SecretPage> {
     if (mounted) setState(() => status = text);
   }
 
-  Future<void> import() async {
+  Future<void> import(FileType type, Future<File> Function() target) async {
     setState(() => busy = true);
     try {
-      final result = await FilePicker.platform.pickFiles(type: FileType.video);
+      final result = await FilePicker.platform.pickFiles(type: type);
       final path = result?.files.single.path;
       if (path != null) {
-        await File(path).copy((await videoFile()).path);
+        await File(path).copy((await target()).path);
         await FilePicker.platform.clearTemporaryFiles();
       }
       await refresh();
@@ -254,11 +263,101 @@ class _SecretPageState extends State<SecretPage> {
             else
               FilledButton(
                 style: FilledButton.styleFrom(backgroundColor: brandBottom),
-                onPressed: import,
+                onPressed: () => import(FileType.video, videoFile),
                 child: const Text('Importer la vidéo',
                     style: TextStyle(color: Colors.white)),
               ),
+            const SizedBox(height: 16),
+            if (!busy)
+              OutlinedButton(
+                onPressed: () => import(FileType.image, imageFile),
+                child: const Text('Importer la photo du puzzle'),
+              ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Félicitations animées, puis consigne casque et volume.
+class RewardPage extends StatefulWidget {
+  final File file;
+  const RewardPage({super.key, required this.file});
+  @override
+  State<RewardPage> createState() => _RewardPageState();
+}
+
+class _RewardPageState extends State<RewardPage> {
+  bool headset = false;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.delayed(const Duration(seconds: 3), () {
+      if (mounted) setState(() => headset = true);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const titleStyle = TextStyle(
+        fontFamily: 'SpaceGrotesk', fontWeight: FontWeight.w700, fontSize: 28);
+    return Scaffold(
+      body: Center(
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 400),
+          child: headset
+              ? Padding(
+                  key: const ValueKey('headset'),
+                  padding: const EdgeInsets.all(32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.headphones, size: 72, color: brandTop),
+                          SizedBox(width: 24),
+                          Icon(Icons.volume_up, size: 72, color: brandTop),
+                        ],
+                      ),
+                      const SizedBox(height: 24),
+                      const Text('Branche un casque et monte le volume',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 20)),
+                      const SizedBox(height: 32),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                            backgroundColor: brandTop,
+                            minimumSize: const Size(160, 52)),
+                        onPressed: () => Navigator.pushReplacement(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => VideoPage(file: widget.file))),
+                        child: const Text('OK',
+                            style:
+                                TextStyle(color: Colors.white, fontSize: 18)),
+                      ),
+                    ],
+                  ),
+                )
+              : TweenAnimationBuilder<double>(
+                  key: const ValueKey('bravo'),
+                  tween: Tween(begin: 0, end: 1),
+                  duration: const Duration(milliseconds: 1400),
+                  curve: Curves.elasticOut,
+                  builder: (_, value, child) =>
+                      Transform.scale(scale: value, child: child),
+                  child: const Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.emoji_events, size: 140, color: Colors.amber),
+                      SizedBox(height: 16),
+                      Text('Félicitations !', style: titleStyle),
+                    ],
+                  ),
+                ),
         ),
       ),
     );
@@ -280,6 +379,9 @@ class _VideoPageState extends State<VideoPage> {
     super.initState();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     controller = VideoPlayerController.file(widget.file);
+    // Écran allumé tant que la vidéo tourne
+    controller.addListener(
+        () => WakelockPlus.toggle(enable: controller.value.isPlaying));
     controller.initialize().then((_) {
       if (!mounted) return;
       setState(() {});
@@ -289,8 +391,9 @@ class _VideoPageState extends State<VideoPage> {
 
   @override
   void dispose() {
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     controller.dispose();
+    WakelockPlus.disable();
     super.dispose();
   }
 
